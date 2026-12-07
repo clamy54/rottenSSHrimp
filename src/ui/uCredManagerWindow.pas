@@ -60,6 +60,7 @@ type
     FPassEdit, FPhraseEdit: TRtSecretEdit;
     FPubEdit: TEdit;
     FAuthCombo: TThemedCombo;
+    FKeyTypeCombo: TThemedCombo;   // cle geree pas encore generee seulement
     FPassEye, FKeyBrowse, FPubCopy: TThemedButton;
     FLblUser, FLblDomain, FLblPass, FLblKey, FLblPhrase,
       FLblPub, FLblPubHint: TLabel;
@@ -112,6 +113,15 @@ end;
 const
   COMBO_AUTH: array[0..3] of TAuthType =
     (atPassword, atSshKey, atManagedKey, atFidoKey);
+  KEY_TYPES: array[0..1] of TManagedKeyType = (mktEcdsaP384, mktEd25519);
+
+function KeyTypeOfCombo(AIndex: Integer): TManagedKeyType;
+begin
+  if (AIndex >= Low(KEY_TYPES)) and (AIndex <= High(KEY_TYPES)) then
+    Result := KEY_TYPES[AIndex]
+  else
+    Result := mktEcdsaP384;
+end;
 
 function AuthOfCombo(AIndex: Integer): TAuthType;
 begin
@@ -215,7 +225,7 @@ begin
   FAuthCombo.Style := csDropDownList;
   FAuthCombo.Items.Add('Password');
   FAuthCombo.Items.Add('Existing private key');
-  FAuthCombo.Items.Add('Managed SSH key (Ed25519)');
+  FAuthCombo.Items.Add('Managed SSH key');
   FAuthCombo.Items.Add('FIDO2 security key (hardware)');
   FAuthCombo.OnChange := @AuthChanged;
 
@@ -285,6 +295,19 @@ begin
   FUvCheck.Visible := False;
   FUvCheck.Top := authY + 92;
 
+  // meme place que la case FIDO2: jamais visibles ensemble. Ordre = KEY_TYPES.
+  FKeyTypeCombo := TThemedCombo.Create(Self);
+  FKeyTypeCombo.Parent := Self;
+  FKeyTypeCombo.Left := 20;
+  FKeyTypeCombo.Top := authY + 92;
+  FKeyTypeCombo.Width := fullW;
+  FKeyTypeCombo.Anchors := [akLeft, akTop, akRight];
+  FKeyTypeCombo.Style := csDropDownList;
+  FKeyTypeCombo.Items.Add('Key type: ECDSA P-384 (default)');
+  FKeyTypeCombo.Items.Add('Key type: Ed25519');
+  FKeyTypeCombo.ItemIndex := 0;
+  FKeyTypeCombo.Visible := False;
+
   btnY := authY + 92 + 26 + 16;
   with TThemedButton.Create(Self) do
   begin
@@ -340,6 +363,7 @@ end;
 procedure TCredEditForm.UpdateRows;
 var
   isKey, isManaged, isFido, hidePass: Boolean;
+  keyType: TManagedKeyType;
 begin
   isKey := AuthOfCombo(FAuthCombo.ItemIndex) = atSshKey;
   isManaged := AuthOfCombo(FAuthCombo.ItemIndex) = atManagedKey;
@@ -360,12 +384,16 @@ begin
   // enrolee, la case est figee: le drapeau est scelle dans le key handle (Rotate)
   FUvCheck.Visible := isFido;
   FUvCheck.Enabled := isFido and (FPublicKey = '');
+  FKeyTypeCombo.Visible := isManaged and (FPublicKey = '');
   if isManaged then
   begin
     FPubEdit.Text := FPublicKey;
     FPubCopy.Enabled := FPublicKey <> '';
     if FPublicKey = '' then
-      FLblPubHint.Caption := 'A new Ed25519 key pair will be generated on save.'
+      FLblPubHint.Caption := 'A new key pair will be generated on save.'
+    else if ManagedKeyTypeOf(FPublicKey, keyType) then
+      FLblPubHint.Caption := ManagedKeyTypeName(keyType) +
+        ' key. The private key stays sealed in the document.'
     else
       FLblPubHint.Caption := 'The private key stays sealed in the document.';
   end
@@ -495,6 +523,20 @@ begin
         RtMessageDlg('Credential Manager', err, mtError, [mbOK], 0);
       Exit;
     end;
+  end
+  else if isManaged and (FPublicKey = '') then
+  begin
+    try
+      GenerateManagedKeyPair(KeyTypeOfCombo(FKeyTypeCombo.ItemIndex),
+        user + '@rottensshrimp', pem, pubLine);
+    except
+      on E: Exception do
+      begin
+        RtMessageDlg('Credential Manager', 'The key pair could not be ' +
+          'generated: ' + E.Message, mtError, [mbOK], 0);
+        Exit;
+      end;
+    end;
   end;
   pw := nil; key := nil; phrase := nil;
   try
@@ -539,19 +581,9 @@ begin
         FModel.UpdateCredential(FUuid, dispName, authType, user, domain,
           keyPath, pw, key, phrase);
       end;
-      if isManaged and (FPublicKey = '') then
+      // FIDO2: deja sur le token; si ceci leve, elle y reste orpheline, sans plus
+      if (isManaged or isFido) and (pem <> nil) then
       begin
-        GenerateEd25519KeyPair(user + '@rottensshrimp', pem, pubLine);
-        try
-          FModel.SetManagedKeyPair(uuid, pem, pubLine);
-        finally
-          FreeAndNil(pem);
-        end;
-        FPublicKey := pubLine;
-      end
-      else if isFido and (pem <> nil) then
-      begin
-        // deja sur le token: si ceci leve, elle y reste orpheline, sans plus
         FModel.SetManagedKeyPair(uuid, pem, pubLine);
         FPublicKey := pubLine;
       end;
@@ -697,6 +729,7 @@ var
   selected: Boolean;
   authTxt, sub: string;
   users: Integer;
+  keyType: TManagedKeyType;
 begin
   cv := FList.Canvas;
   cv.Brush.Style := bsSolid;
@@ -715,8 +748,10 @@ begin
   cv.Font.Style := [];
   if c.AuthType = atManagedKey then
   begin
-    if c.HasPrivateKey then authTxt := 'managed SSH key'
-    else authTxt := 'managed SSH key (not generated)';
+    if not c.HasPrivateKey then authTxt := 'managed SSH key (not generated)'
+    else if ManagedKeyTypeOf(c.PublicKey, keyType) then
+      authTxt := 'managed SSH key (' + ManagedKeyTypeName(keyType) + ')'
+    else authTxt := 'managed SSH key';
   end
   else if c.AuthType = atFidoKey then
   begin

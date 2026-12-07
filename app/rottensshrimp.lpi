@@ -1601,7 +1601,7 @@
           </Target>
           <SearchPaths>
             <IncludeFiles Value="forms;../src"/>
-            <OtherUnitFiles Value="forms;../src/ui;../src/application;../src/util;../src/crypto;../src/storage;../src/domain;../src/terminal;../src/platform;../src/sessions/ssh;../src/sessions/common;../src/sessions/rdp;../src/sessions/vnc;../bindings/libssh2;../bindings/freerdp;../bindings/libvnc;../bindings/libsodium;../bindings/libfido2;../bindings/sqlite"/>
+            <OtherUnitFiles Value="forms;../src/ui;../src/application;../src/util;../src/crypto;../src/storage;../src/domain;../src/terminal;../src/platform;../src/sessions/ssh;../src/sessions/common;../src/sessions/rdp;../src/sessions/vnc;../bindings/libssh2;../bindings/freerdp;../bindings/libvnc;../bindings/libsodium;../bindings/openssl;../bindings/libfido2;../bindings/sqlite"/>
             <UnitOutputDirectory Value="../lib/$(TargetCPU)-$(TargetOS)-release"/>
           </SearchPaths>
           <CodeGeneration>
@@ -1719,6 +1719,10 @@
       </Unit>
       <Unit>
         <Filename Value="../bindings/libsodium/uSodiumApi.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="../bindings/openssl/uLibcryptoApi.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
@@ -1966,7 +1970,7 @@
     </Target>
     <SearchPaths>
       <IncludeFiles Value="forms;../src;$(ProjOutDir)"/>
-      <OtherUnitFiles Value="forms;../src/ui;../src/application;../src/util;../src/crypto;../src/storage;../src/domain;../src/terminal;../src/platform;../src/sessions/ssh;../src/sessions/common;../src/sessions/rdp;../src/sessions/vnc;../bindings/libssh2;../bindings/freerdp;../bindings/libvnc;../bindings/libsodium;../bindings/libfido2;../bindings/sqlite"/>
+      <OtherUnitFiles Value="forms;../src/ui;../src/application;../src/util;../src/crypto;../src/storage;../src/domain;../src/terminal;../src/platform;../src/sessions/ssh;../src/sessions/common;../src/sessions/rdp;../src/sessions/vnc;../bindings/libssh2;../bindings/freerdp;../bindings/libvnc;../bindings/libsodium;../bindings/openssl;../bindings/libfido2;../bindings/sqlite"/>
       <UnitOutputDirectory Value="../lib/$(TargetCPU)-$(TargetOS)"/>
     </SearchPaths>
     <Linking>

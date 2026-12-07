@@ -2,8 +2,9 @@ unit uSshKeyGen;
 
 {$mode objfpc}{$H+}
 
-// Ed25519 au format OpenSSH. La cle privee ne touche JAMAIS le disque:
-// scellee dans le document, remise a libssh2 par publickey_frommemory.
+// Cles gerees au format OpenSSH: ECDSA P-384 (defaut) ou Ed25519. La cle
+// privee ne touche JAMAIS le disque: scellee dans le document, remise a
+// libssh2 par publickey_frommemory.
 
 interface
 
@@ -13,6 +14,8 @@ uses
 const
   ED25519_PK_LEN = 32;
   ED25519_SK_LEN = 64;   // seed (32) || cle publique (32), convention libsodium
+  P384_POINT_LEN = 97;   // 04 || X || Y
+  P384_SCALAR_LEN = 48;
 
 type
   // La reallocation efface l'ancien bloc; Locked le tient hors du swap.
@@ -22,13 +25,29 @@ type
     Locked: Boolean;   // mlock
   end;
 
+  TManagedKeyType = (mktEcdsaP384, mktEd25519);
+
+procedure GenerateManagedKeyPair(AType: TManagedKeyType; const AComment: string;
+  out APrivatePem: TSecureBytes; out APublicLine: string);
 procedure GenerateEd25519KeyPair(const AComment: string;
   out APrivatePem: TSecureBytes; out APublicLine: string);
+procedure GenerateEcdsaP384KeyPair(const AComment: string;
+  out APrivatePem: TSecureBytes; out APublicLine: string);
+
+// Le type d'une cle deja generee, lu sur sa ligne publique.
+function ManagedKeyTypeOf(const APublicLine: string;
+  out AType: TManagedKeyType): Boolean;
+function ManagedKeyTypeName(AType: TManagedKeyType): string;
 
 function EncodeEd25519PublicLine(const APk: array of Byte;
   const AComment: string): string;
 function EncodeEd25519PrivatePem(const APk, ASk: array of Byte;
   const AComment: string; ACheckInt: LongWord): TSecureBytes;
+function EncodeEcdsaP384PublicLine(const AQ: array of Byte;
+  const AComment: string): string;
+function EncodeEcdsaP384PrivatePem(const AQ, AD: array of Byte;
+  const AComment: string; ACheckInt: LongWord): TSecureBytes;
+procedure AppendSshMpint(var B: TBuf; const AData: array of Byte);
 
 procedure BufInit(out B: TBuf; ACapacity: Integer; ALock: Boolean = False);
 procedure BufWipe(var B: TBuf);
@@ -46,12 +65,14 @@ function WrapOpenSshPrivatePem(const APub: TBuf; var APriv: TBuf): TSecureBytes;
 implementation
 
 uses
-  uSodiumApi;
+  ctypes, uSodiumApi, uLibcryptoApi;
 
 const
   B64_ALPHABET: array[0..63] of Char =
     'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   KEY_TYPE = 'ssh-ed25519';
+  P384_TYPE = 'ecdsa-sha2-nistp384';
+  P384_CURVE = 'nistp384';
   PEM_HEADER = '-----BEGIN OPENSSH PRIVATE KEY-----';
   PEM_FOOTER = '-----END OPENSSH PRIVATE KEY-----';
   PEM_LINE_LEN = 70;
@@ -152,6 +173,28 @@ begin
   AppendU32(B, LongWord(Length(S)));
   if S <> '' then
     AppendRaw(B, S[1], Length(S));
+end;
+
+// RFC 4251: zeros de tete retires, un zero remis si le bit haut ferait negatif.
+procedure AppendSshMpint(var B: TBuf; const AData: array of Byte);
+var
+  i, n: Integer;
+  zero: Byte;
+begin
+  i := 0;
+  while (i < Length(AData)) and (AData[i] = 0) do
+    Inc(i);
+  n := Length(AData) - i;
+  zero := 0;
+  if (n > 0) and (AData[i] >= $80) then
+  begin
+    AppendU32(B, LongWord(n + 1));
+    AppendRaw(B, zero, 1);
+  end
+  else
+    AppendU32(B, LongWord(n));
+  if n > 0 then
+    AppendRaw(B, AData[i], n);
 end;
 
 procedure B64Append(var Dst: TBuf; const Src: TBytes; SrcLen: Integer);
@@ -335,6 +378,152 @@ begin
   finally
     sodium_memzero(@sk[0], SizeOf(sk));
     sodium_memzero(@pk[0], SizeOf(pk));
+  end;
+end;
+
+procedure CheckP384Parts(const AQ, AD: array of Byte; ANeedD: Boolean);
+begin
+  if (Length(AQ) <> P384_POINT_LEN) or (AQ[0] <> 4) then
+    raise EArgumentException.Create(
+      'ECDSA P-384 public key must be a 97-byte uncompressed point');
+  if ANeedD and (Length(AD) <> P384_SCALAR_LEN) then
+    raise EArgumentException.Create('ECDSA P-384 private key must be 48 bytes');
+end;
+
+procedure BuildP384PublicBlob(var B: TBuf; const AQ: array of Byte);
+begin
+  AppendSshStr(B, P384_TYPE);
+  AppendSshStr(B, P384_CURVE);
+  AppendSshBytes(B, AQ[0], Length(AQ));
+end;
+
+function EncodeEcdsaP384PublicLine(const AQ: array of Byte;
+  const AComment: string): string;
+var
+  blob: TBuf;
+  cmt: string;
+begin
+  CheckP384Parts(AQ, [], False);
+  cmt := SanitizeComment(AComment);
+  BufInit(blob, 160);
+  try
+    BuildP384PublicBlob(blob, AQ);
+    Result := P384_TYPE + ' ' + B64Line(blob);
+    if cmt <> '' then
+      Result := Result + ' ' + cmt;
+  finally
+    BufWipe(blob);
+  end;
+end;
+
+function EncodeEcdsaP384PrivatePem(const AQ, AD: array of Byte;
+  const AComment: string; ACheckInt: LongWord): TSecureBytes;
+var
+  pub, priv: TBuf;
+  cmt: string;
+begin
+  CheckP384Parts(AQ, AD, True);
+  cmt := SanitizeComment(AComment);
+  BufInit(pub, 160);
+  BufInit(priv, 512 + 4 * Length(cmt), True);
+  try
+    BuildP384PublicBlob(pub, AQ);
+
+    AppendU32(priv, ACheckInt);
+    AppendU32(priv, ACheckInt);
+    BuildP384PublicBlob(priv, AQ);
+    AppendSshMpint(priv, AD);
+    AppendSshStr(priv, cmt);
+
+    Result := WrapOpenSshPrivatePem(pub, priv);
+  finally
+    BufWipe(pub);
+    BufWipe(priv);
+  end;
+end;
+
+procedure GenerateEcdsaP384KeyPair(const AComment: string;
+  out APrivatePem: TSecureBytes; out APublicLine: string);
+var
+  ctx, pkey, bn: Pointer;
+  q: array[0..P384_POINT_LEN - 1] of Byte;
+  d: array[0..P384_SCALAR_LEN - 1] of Byte;
+  qLen: csize_t;
+  check: LongWord;
+  i: Integer;
+  acc: Byte;
+begin
+  APrivatePem := nil;
+  APublicLine := '';
+  SodiumEnsureLoaded;
+  LibcryptoEnsureLoaded;
+  ctx := nil;
+  pkey := nil;
+  bn := nil;
+  FillChar(d, SizeOf(d), 0);
+  try
+    ctx := EVP_PKEY_CTX_new_from_name(nil, 'EC', nil);
+    if (ctx = nil) or (EVP_PKEY_keygen_init(ctx) <= 0) or
+       (EVP_PKEY_CTX_set_group_name(ctx, 'P-384') <= 0) or
+       (EVP_PKEY_generate(ctx, @pkey) <= 0) or (pkey = nil) then
+      raise ELibcryptoError.Create('ECDSA P-384 key generation failed');
+    qLen := 0;
+    if (EVP_PKEY_get_octet_string_param(pkey, 'pub', @q[0], SizeOf(q),
+        @qLen) <= 0) or (qLen <> P384_POINT_LEN) or (q[0] <> 4) then
+      raise ELibcryptoError.Create('unexpected ECDSA P-384 public key');
+    if (EVP_PKEY_get_bn_param(pkey, 'priv', @bn) <= 0) or (bn = nil) or
+       (BN_bn2binpad(bn, @d[0], SizeOf(d)) <> SizeOf(d)) then
+      raise ELibcryptoError.Create('unexpected ECDSA P-384 private key');
+    acc := 0;
+    for i := 0 to High(d) do
+      acc := acc or d[i];
+    if acc = 0 then
+      raise ELibcryptoError.Create('unexpected ECDSA P-384 private key');
+    randombytes_buf(@check, SizeOf(check));
+    APublicLine := EncodeEcdsaP384PublicLine(q, AComment);
+    APrivatePem := EncodeEcdsaP384PrivatePem(q, d, AComment, check);
+  finally
+    sodium_memzero(@d[0], SizeOf(d));
+    if bn <> nil then
+      BN_clear_free(bn);
+    if pkey <> nil then
+      EVP_PKEY_free(pkey);   // efface le scalaire de son cote
+    if ctx <> nil then
+      EVP_PKEY_CTX_free(ctx);
+  end;
+end;
+
+procedure GenerateManagedKeyPair(AType: TManagedKeyType; const AComment: string;
+  out APrivatePem: TSecureBytes; out APublicLine: string);
+begin
+  case AType of
+    mktEd25519: GenerateEd25519KeyPair(AComment, APrivatePem, APublicLine);
+  else
+    GenerateEcdsaP384KeyPair(AComment, APrivatePem, APublicLine);
+  end;
+end;
+
+function ManagedKeyTypeOf(const APublicLine: string;
+  out AType: TManagedKeyType): Boolean;
+begin
+  Result := True;
+  if Pos(P384_TYPE + ' ', APublicLine) = 1 then
+    AType := mktEcdsaP384
+  else if Pos(KEY_TYPE + ' ', APublicLine) = 1 then
+    AType := mktEd25519
+  else
+  begin
+    AType := mktEcdsaP384;
+    Result := False;
+  end;
+end;
+
+function ManagedKeyTypeName(AType: TManagedKeyType): string;
+begin
+  case AType of
+    mktEd25519: Result := 'Ed25519';
+  else
+    Result := 'ECDSA P-384';
   end;
 end;
 

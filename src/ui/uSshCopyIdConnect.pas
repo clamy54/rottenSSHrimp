@@ -469,6 +469,7 @@ var
   i, exitCode: Integer;
   cancelled: Boolean;
   warnings: string;
+  keyType: TManagedKeyType;
 begin
   Result := False;
   ASummary := '';
@@ -541,7 +542,21 @@ begin
       end;
     end
     else
-      GenerateEd25519KeyPair(cred.Username + '@rottensshrimp', newPem, newLine);
+    begin
+      // une Ed25519 rejoue une Ed25519: changer de type n'est pas une rotation
+      ManagedKeyTypeOf(cred.PublicKey, keyType);
+      try
+        GenerateManagedKeyPair(keyType, cred.Username + '@rottensshrimp',
+          newPem, newLine);
+      except
+        on E: Exception do
+        begin
+          AErr := 'Rotation aborted: ' + E.Message + LineEnding +
+            'The current key is unchanged.';
+          Exit;
+        end;
+      end;
+    end;
 
     // Passe 1: nouvelle ligne partout, sous l'ANCIENNE cle
     for i := 0 to High(hosts) do

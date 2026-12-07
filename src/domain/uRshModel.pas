@@ -15,7 +15,7 @@ type
 
   TNodeKind = (nkGroup, nkConnection);
   TRshProtocol = (rpSsh, rpRdp, rpVnc, rpContainer, rpPod);
-  // atManagedKey: Ed25519 scellee dans le document. atFidoKey: le document
+  // atManagedKey: P-384 ou Ed25519 scellee dans le document. atFidoKey: le document
   // n'a qu'un key handle, le secret reste dans le token.
   TAuthType = (atPassword, atSshKey, atSshAgent, atPrompt, atManagedKey,
     atFidoKey);
