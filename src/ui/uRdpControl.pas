@@ -13,7 +13,8 @@ uses
 
 type
   TRdpMouseEvent = procedure(AFlags: Integer; AX, AY: Integer) of object;
-  TRdpKeyEvent = procedure(AFlags: Integer; ACode: Integer) of object;
+  // True = parti vers le serveur
+  TRdpKeyEvent = function(AFlags: Integer; ACode: Integer): Boolean of object;
   TRdpSizeEvent = procedure(AWidth, AHeight: Integer) of object;
 
   TRottenRdpControl = class(TCustomControl)
@@ -39,6 +40,10 @@ type
     {$IFDEF LCLWin32}
     FXHeld: set of TMouseButton;
     {$ENDIF}
+    // Ce que le serveur croit enfonce, index scancode + 256 si etendu. Un
+    // relachement perdu, la session Windows le garde jusqu'au reboot,
+    // deconnexions comprises.
+    FKeysDown: array[0..511] of Boolean;
     // Deux emplacements de Screen.Cursors en alternance: celui qu'on remplace
     // n'est jamais celui sous la souris.
     FCursorSlots: array[0..1] of Integer;
@@ -53,6 +58,11 @@ type
       AX, AY: Integer);
     function ResolveScancode(AKey: Word; out ASc: Integer;
       out AExt: Boolean): Boolean;
+    procedure SendScan(AFlags, ACode: Integer);
+    {$IFDEF LCLWin32}
+    procedure DropStaleModifiers;
+    {$ENDIF}
+    procedure WMKillFocus(var Message: TLMKillFocus); message LM_KILLFOCUS;
   protected
     procedure Paint; override;
     procedure Resize; override;
@@ -99,6 +109,11 @@ type
     property OnSyncLocks: TNotifyEvent read FOnSyncLocks write FOnSyncLocks;
     // KBD_SYNC_* selon l'etat des verrous du clavier local
     function LockFlags: Cardinal;
+    // Relache ce qui est parti enfonce: focus perdu, appli quittee, fermeture.
+    procedure ReleaseKeys;
+    // Relache tous les modificateurs sans savoir: une session reprise peut
+    // en avoir garde un d'une connexion precedente.
+    procedure ResetModifiers;
   end;
 
 // Pixels physiques par point de l'ecran qui porte AControl (1 hors Retina).
@@ -476,8 +491,72 @@ end;
 procedure TRottenRdpControl.DoExit;
 begin
   inherited DoExit;
+  ReleaseKeys;
   Invalidate;
 end;
+
+// Alt+Tab, Win+Maj+S, un dialogue: le focus part sans DoExit et le
+// relachement arrive chez quelqu'un d'autre.
+procedure TRottenRdpControl.WMKillFocus(var Message: TLMKillFocus);
+begin
+  inherited;
+  ReleaseKeys;
+end;
+
+const
+  // Maj, Ctrl, Alt, Win, gauche puis droite, a l'index de FKeysDown
+  MOD_KEYS: array[0..7] of Integer = ($2A, $36, $1D, $11D, $38, $138, $15B, $15C);
+
+// Seul ce qui est parti compte: un relachement perdu en pleine reconnexion
+// reste du, ReleaseKeys le renverra.
+procedure TRottenRdpControl.SendScan(AFlags, ACode: Integer);
+var
+  idx: Integer;
+begin
+  if not Assigned(FOnKey) then
+    Exit;
+  idx := ACode and $FF;
+  if (AFlags and KBD_FLAGS_EXTENDED) <> 0 then
+    Inc(idx, $100);
+  if FOnKey(AFlags, ACode) then
+    FKeysDown[idx] := (AFlags and KBD_FLAGS_RELEASE) = 0;
+end;
+
+procedure TRottenRdpControl.ReleaseKeys;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FKeysDown) do
+    if FKeysDown[i] then
+      SendScan(KBD_FLAGS_RELEASE or (Ord(i > $FF) * KBD_FLAGS_EXTENDED),
+        i and $FF);
+end;
+
+procedure TRottenRdpControl.ResetModifiers;
+var
+  i: Integer;
+begin
+  for i := 0 to High(MOD_KEYS) do
+    SendScan(KBD_FLAGS_RELEASE or (Ord(MOD_KEYS[i] > $FF) * KBD_FLAGS_EXTENDED),
+      MOD_KEYS[i] and $FF);
+end;
+
+{$IFDEF LCLWin32}
+// Un modificateur relache pendant que le shell avait la main n'a jamais
+// prevenu personne. GetKeyState dit l'etat au moment de CE message.
+procedure TRottenRdpControl.DropStaleModifiers;
+const
+  VKS: array[0..7] of Integer = (VK_SHIFT, VK_SHIFT, VK_CONTROL, VK_CONTROL,
+    VK_MENU, VK_MENU, VK_LWIN, VK_RWIN);
+var
+  i: Integer;
+begin
+  for i := 0 to High(MOD_KEYS) do
+    if FKeysDown[MOD_KEYS[i]] and (GetKeyState(VKS[i]) >= 0) then
+      SendScan(KBD_FLAGS_RELEASE or (Ord(MOD_KEYS[i] > $FF) * KBD_FLAGS_EXTENDED),
+        MOD_KEYS[i] and $FF);
+end;
+{$ENDIF}
 
 procedure TRottenRdpControl.Resize;
 begin
@@ -796,23 +875,19 @@ begin
   // Ctrl+Alt+Enter ne part pas, les appuis si: relacher ou le distant reste coince.
   if (Key = VK_RETURN) and (ssCtrl in Shift) and (ssAlt in Shift) then
   begin
-    if Assigned(FOnKey) then
-    begin
-      FOnKey(KBD_FLAGS_RELEASE, $1D);
-      FOnKey(KBD_FLAGS_RELEASE or KBD_FLAGS_EXTENDED, $1D);
-      FOnKey(KBD_FLAGS_RELEASE, $38);
-      FOnKey(KBD_FLAGS_RELEASE or KBD_FLAGS_EXTENDED, $38);
-    end;
+    ReleaseKeys;
     Key := 0;
     if Assigned(FOnEscapeCapture) then
       FOnEscapeCapture(Self);
     Exit;
   end;
 
+  {$IFDEF LCLWin32}
+  DropStaleModifiers;
+  {$ENDIF}
   if ResolveScancode(Key, sc, ext) then
   begin
-    if Assigned(FOnKey) then
-      FOnKey(KBD_FLAGS_DOWN or (Ord(ext) * KBD_FLAGS_EXTENDED), sc);
+    SendScan(KBD_FLAGS_DOWN or (Ord(ext) * KBD_FLAGS_EXTENDED), sc);
     Key := 0;
   end;
 end;
@@ -825,8 +900,7 @@ begin
   inherited KeyUp(Key, Shift);
   if ResolveScancode(Key, sc, ext) then
   begin
-    if Assigned(FOnKey) then
-      FOnKey(KBD_FLAGS_RELEASE or (Ord(ext) * KBD_FLAGS_EXTENDED), sc);
+    SendScan(KBD_FLAGS_RELEASE or (Ord(ext) * KBD_FLAGS_EXTENDED), sc);
     Key := 0;
   end;
 end;

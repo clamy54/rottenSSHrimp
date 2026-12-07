@@ -73,8 +73,9 @@ type
     procedure ViewMouse(AFlags: Integer; AX, AY: Integer);
     procedure ViewSyncLocks(Sender: TObject);
     procedure AppActivated(Sender: TObject);
+    procedure AppDeactivated(Sender: TObject);
     procedure ViewExtMouse(AFlags: Integer; AX, AY: Integer);
-    procedure ViewKey(AFlags: Integer; ACode: Integer);
+    function ViewKey(AFlags: Integer; ACode: Integer): Boolean;
     procedure ViewEscapeCapture(Sender: TObject);
     procedure ScrollResize(Sender: TObject);
     procedure ResizeSettled(Sender: TObject);
@@ -231,6 +232,7 @@ begin
   FView.OnEscapeCapture := @ViewEscapeCapture;
   FView.OnSyncLocks := @ViewSyncLocks;
   Application.AddOnActivateHandler(@AppActivated);
+  Application.AddOnDeactivateHandler(@AppDeactivated);
 
   FTransport := TRdpTransport.Create(AParams, FSurface);
   FTransport.OnStateChanged := @TransportState;
@@ -259,10 +261,14 @@ var
 begin
   FClosing := True;
   Application.RemoveOnActivateHandler(@AppActivated);
+  Application.RemoveOnDeactivateHandler(@AppDeactivated);
   if (FManager <> nil) and (FHandle <> nil) then
     FManager.UnregisterSession(FHandle);
   if FTransport <> nil then
   begin
+    // fermer Ctrl encore enfonce, c'est le laisser a la session Windows
+    if FView <> nil then
+      FView.ReleaseKeys;
     FTransport.Shutdown;
     FTransport.Free;
     FTransport := nil;
@@ -348,10 +354,9 @@ begin
     FTransport.SendExtendedMouse(AFlags, AX, AY);
 end;
 
-procedure TRdpSessionTab.ViewKey(AFlags: Integer; ACode: Integer);
+function TRdpSessionTab.ViewKey(AFlags: Integer; ACode: Integer): Boolean;
 begin
-  if FTransport <> nil then
-    FTransport.SendScancode(AFlags, ACode);
+  Result := (FTransport <> nil) and FTransport.SendScancode(AFlags, ACode);
 end;
 
 procedure TRdpSessionTab.ViewSyncLocks(Sender: TObject);
@@ -366,6 +371,12 @@ begin
   if FClosing or (FView = nil) then Exit;
   if FView.Focused or (Screen.ActiveControl = FView) then
     ViewSyncLocks(nil);
+end;
+
+procedure TRdpSessionTab.AppDeactivated(Sender: TObject);
+begin
+  if not FClosing and (FView <> nil) then
+    FView.ReleaseKeys;
 end;
 
 procedure TRdpSessionTab.ViewEscapeCapture(Sender: TObject);
@@ -475,6 +486,8 @@ begin
     RequestRemoteSize;
     // le focus a pu arriver AVANT la connexion
     ViewSyncLocks(nil);
+    FView.ReleaseKeys;
+    FView.ResetModifiers;
     if (FTransport <> nil) and FTransport.ClipboardTextEnabled then
     begin
       // Sinon le premier sondage offre au serveur ce qui trainait avant.
@@ -564,6 +577,8 @@ begin
     if (FTransport <> nil) and FTransport.ClipboardTextEnabled then
       FClipTimer.Enabled := True;
     ViewSyncLocks(nil);   // session rebatie: le serveur a oublie les verrous
+    FView.ReleaseKeys;    // les relachements perdus pendant la coupure
+    FView.ResetModifiers;
   end;
   UpdateCaption;
 end;

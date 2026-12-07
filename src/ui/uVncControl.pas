@@ -13,7 +13,8 @@ uses
 
 type
   TVncPointerEvent = procedure(AX, AY, AButtonMask: Integer) of object;
-  TVncKeyEvent = procedure(AKeysym: Cardinal; ADown: Boolean) of object;
+  // True = accepte par le transport
+  TVncKeyEvent = function(AKeysym: Cardinal; ADown: Boolean): Boolean of object;
 
   TRottenVncControl = class(TCustomControl)
   private
@@ -31,6 +32,12 @@ type
     FOnPointer: TVncPointerEvent;
     FOnKey: TVncKeyEvent;
     FOnEscapeCapture: TNotifyEvent;
+    // keysyms partis enfonces: on ne relache que ce qu'on a appuye, un autre
+    // client du meme bureau garde les siennes
+    FKeysDown: array of Cardinal;
+    // Keysym envoye a l'appui d'un raccourci, par VK: Ctrl lache d'abord, le
+    // relachement ne saurait plus lequel c'etait.
+    FComboKs: array[0..255] of Cardinal;
 
     procedure SetFitToWindow(AValue: Boolean);
     procedure RefreshTick(Sender: TObject);
@@ -39,7 +46,6 @@ type
     function ToRemote(AX, AY: Integer; out ARX, ARY: Integer): Boolean;
     procedure SendPointer(AX, AY: Integer);
     procedure SendKey(AKeysym: Cardinal; ADown: Boolean);
-    procedure ReleaseAll;
     function ModifierComboKeysym(AKey: Word; AShift: TShiftState): Cardinal;
   protected
     procedure Paint; override;
@@ -60,6 +66,7 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    procedure ReleaseAll;
 
     procedure AttachSurface(ASurface: TRemoteSurface);
     procedure NotifyPainted;
@@ -298,28 +305,44 @@ begin
 end;
 
 procedure TRottenVncControl.SendKey(AKeysym: Cardinal; ADown: Boolean);
+var
+  i: Integer;
 begin
   if FViewOnly then Exit;
   if AKeysym = 0 then Exit;
-  if Assigned(FOnKey) then
-    FOnKey(AKeysym, ADown);
+  i := High(FKeysDown);
+  while (i >= 0) and (FKeysDown[i] <> AKeysym) do
+    Dec(i);
+  // relacher ce que le serveur n'a jamais vu appuye ne ferait qu'encombrer
+  // la file, au risque d'en chasser un vrai relachement
+  if (not ADown) and (i < 0) then
+    Exit;
+  // refuse = jamais parti: un relachement refuse reste du
+  if not (Assigned(FOnKey) and FOnKey(AKeysym, ADown)) then
+    Exit;
+  if ADown and (i < 0) then
+  begin
+    SetLength(FKeysDown, Length(FKeysDown) + 1);
+    FKeysDown[High(FKeysDown)] := AKeysym;
+  end
+  else if (not ADown) and (i >= 0) then
+    Delete(FKeysDown, i, 1);
 end;
 
 procedure TRottenVncControl.ReleaseAll;
+var
+  held: array of Cardinal;
+  i: Integer;
 begin
   if FButtons <> 0 then
   begin
     FButtons := 0;
     SendPointer(FLastX, FLastY);
   end;
-  SendKey(XK_Shift_L, False);
-  SendKey(XK_Shift_R, False);
-  SendKey(XK_Control_L, False);
-  SendKey(XK_Control_R, False);
-  SendKey(XK_Alt_L, False);
-  SendKey(XK_Alt_R, False);
-  SendKey(XK_Super_L, False);
-  SendKey(XK_ISO_Level3_Shift, False);
+  held := Copy(FKeysDown);
+  for i := High(held) downto 0 do
+    SendKey(held[i], False);
+  FillChar(FComboKs, SizeOf(FComboKs), 0);
 end;
 
 procedure TRottenVncControl.MouseDown(Button: TMouseButton; Shift: TShiftState;
@@ -435,6 +458,7 @@ begin
   ks := ModifierComboKeysym(Key, Shift);
   if ks <> 0 then
   begin
+    FComboKs[Key and $FF] := ks;
     SendKey(ks, True);
     Key := 0;
   end;
@@ -451,9 +475,10 @@ begin
     Key := 0;
     Exit;
   end;
-  ks := ModifierComboKeysym(Key, Shift);
+  ks := FComboKs[Key and $FF];
   if ks <> 0 then
   begin
+    FComboKs[Key and $FF] := 0;
     SendKey(ks, False);
     Key := 0;
   end;

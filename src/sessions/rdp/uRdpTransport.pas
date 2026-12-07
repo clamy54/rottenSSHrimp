@@ -266,7 +266,8 @@ type
     // Thread UI.
     procedure SendMouse(AFlags: Integer; AX, AY: Integer);
     procedure SendExtendedMouse(AFlags: Integer; AX, AY: Integer);
-    procedure SendScancode(AFlags: Integer; ACode: Integer);
+    // False: pas parti (reconnexion, session pas encore la)
+    function SendScancode(AFlags: Integer; ACode: Integer): Boolean;
     procedure SendUnicode(AFlags: Integer; ACode: Integer);
     procedure SendCtrlAltDel;
     // KBD_SYNC_*. Le serveur demarre NumLock eteint et ne devine rien: sans
@@ -2701,13 +2702,14 @@ begin
   end;
 end;
 
-procedure TRdpTransport.SendScancode(AFlags: Integer; ACode: Integer);
+function TRdpTransport.SendScancode(AFlags: Integer; ACode: Integer): Boolean;
 var
   inp: Pointer;
 begin
+  Result := False;
   if not BeginInput(inp) then Exit;
   try
-    freerdp_input_send_keyboard_event(inp, AFlags, ACode);
+    Result := freerdp_input_send_keyboard_event(inp, AFlags, ACode) <> 0;
   finally
     EndInput;
   end;

@@ -16,6 +16,7 @@ const
   VNC_WAIT_US = 50 * 1000;
 
   VNC_INPUT_QUEUE_MAX = 4096;
+  VNC_RELEASE_RESERVE = 256;
 
   // Plafond DUR: le profil peut en demander moins, jamais plus.
   VNC_RECONNECT_BASE_MS = 1500;
@@ -110,8 +111,11 @@ type
     procedure SetLastError(const AValue: string);
     procedure SetState(AState: TRemoteSessionState);
 
-    procedure Enqueue(const AEvent: TVncInputEvent);
-    procedure DrainInput;
+    function Enqueue(const AEvent: TVncInputEvent): Boolean;
+    // False: ecriture ratee, la connexion est a refaire
+    function DrainInput: Boolean;
+    procedure RequeueReleases(const ABatch: array of TVncInputEvent;
+      AFrom: Integer);
     procedure FlushInput;
     procedure RunSession;
     function BuildClient: Boolean;
@@ -134,7 +138,8 @@ type
     procedure InhibitReconnect;
 
     procedure SendPointer(AX, AY, AButtonMask: Integer);
-    procedure SendKey(AKeysym: Cardinal; ADown: Boolean);
+    // False: evenement refuse (vue seule, file pleine)
+    function SendKey(AKeysym: Cardinal; ADown: Boolean): Boolean;
     procedure SendClipboard(const AText: string);
     procedure RequestFullRefresh;
 
@@ -489,21 +494,44 @@ begin
     FThread.WaitFor;
 end;
 
+function IsKeyRelease(const AEvent: TVncInputEvent): Boolean; inline;
+begin
+  Result := (AEvent.Kind = vikKey) and not AEvent.Down;
+end;
+
+// Les relachements survivent: jetes, la touche resterait enfoncee la-bas.
+// Sans appui correspondant, un serveur n'en fait rien.
 procedure TVncTransport.FlushInput;
+var
+  i, n: Integer;
 begin
   FQueueLock.Acquire;
   try
-    FQueueCount := 0;
+    n := 0;
+    for i := 0 to FQueueCount - 1 do
+      if IsKeyRelease(FQueue[i]) then
+      begin
+        FQueue[n] := FQueue[i];
+        Inc(n);
+      end;
+    FQueueCount := n;
   finally
     FQueueLock.Release;
   end;
 end;
 
-procedure TVncTransport.Enqueue(const AEvent: TVncInputEvent);
+function TVncTransport.Enqueue(const AEvent: TVncInputEvent): Boolean;
+var
+  cap: Integer;
 begin
+  Result := False;
   FQueueLock.Acquire;
   try
-    if FQueueCount >= VNC_INPUT_QUEUE_MAX then
+    // une file pleine d'appuis ne doit pas avaler le relachement qui suit
+    cap := VNC_INPUT_QUEUE_MAX;
+    if IsKeyRelease(AEvent) then
+      Inc(cap, VNC_RELEASE_RESERVE);
+    if FQueueCount >= cap then
     begin
       Inc(FDropped);
       Exit;
@@ -512,6 +540,7 @@ begin
       SetLength(FQueue, Length(FQueue) * 2);
     FQueue[FQueueCount] := AEvent;
     Inc(FQueueCount);
+    Result := True;
   finally
     FQueueLock.Release;
   end;
@@ -530,17 +559,18 @@ begin
   Enqueue(e);
 end;
 
-procedure TVncTransport.SendKey(AKeysym: Cardinal; ADown: Boolean);
+function TVncTransport.SendKey(AKeysym: Cardinal; ADown: Boolean): Boolean;
 var
   e: TVncInputEvent;
 begin
+  Result := False;
   if FConfig.ViewOnly then Exit;
   if AKeysym = 0 then Exit;
   e := Default(TVncInputEvent);
   e.Kind := vikKey;
   e.Keysym := AKeysym;
   e.Down := ADown;
-  Enqueue(e);
+  Result := Enqueue(e);
 end;
 
 procedure TVncTransport.SendClipboard(const AText: string);
@@ -569,12 +599,44 @@ begin
   Enqueue(e);
 end;
 
-procedure TVncTransport.DrainInput;
+// Remet en tete de file les relachements de ABatch a partir de AFrom, dans
+// l'ordre: ce qui est arrive entre-temps passe apres.
+procedure TVncTransport.RequeueReleases(const ABatch: array of TVncInputEvent;
+  AFrom: Integer);
+var
+  keep: array of TVncInputEvent;
+  i, k: Integer;
+begin
+  keep := nil;
+  for i := AFrom to High(ABatch) do
+    if IsKeyRelease(ABatch[i]) then
+    begin
+      SetLength(keep, Length(keep) + 1);
+      keep[High(keep)] := ABatch[i];
+    end;
+  if keep = nil then Exit;
+  FQueueLock.Acquire;
+  try
+    k := Length(keep);
+    if FQueueCount + k > Length(FQueue) then
+      SetLength(FQueue, FQueueCount + k);
+    for i := FQueueCount - 1 downto 0 do
+      FQueue[i + k] := FQueue[i];
+    for i := 0 to k - 1 do
+      FQueue[i] := keep[i];
+    Inc(FQueueCount, k);
+  finally
+    FQueueLock.Release;
+  end;
+end;
+
+function TVncTransport.DrainInput: Boolean;
 var
   batch: array of TVncInputEvent;
   i, n: Integer;
   raw: AnsiString;
 begin
+  Result := True;
   FQueueLock.Acquire;
   try
     n := FQueueCount;
@@ -589,12 +651,21 @@ begin
 
   for i := 0 to n - 1 do
   begin
-    if FClient = nil then Exit;
+    if FClient = nil then
+    begin
+      RequeueReleases(batch, i);
+      Exit(False);
+    end;
     case batch[i].Kind of
       vikPointer:
         SendPointerEvent(FClient, batch[i].X, batch[i].Y, batch[i].ButtonMask);
       vikKey:
-        SendKeyEvent(FClient, batch[i].Keysym, Ord(batch[i].Down));
+        if SendKeyEvent(FClient, batch[i].Keysym, Ord(batch[i].Down)) = 0 then
+        begin
+          // socket morte: les relachements attendront la reconnexion
+          RequeueReleases(batch, i);
+          Exit(False);
+        end;
       vikClipboard:
         begin
           raw := AnsiString(batch[i].Text);
@@ -807,7 +878,11 @@ var
 begin
   while not FStop do
   begin
-    DrainInput;
+    if not DrainInput then
+    begin
+      SetLastError('VNC connection interrupted');
+      Exit(False);
+    end;
     n := WaitForMessage(FClient, VNC_WAIT_US);
     if n < 0 then
     begin

@@ -51,8 +51,9 @@ type
     FFailLabel: TLabel;
 
     procedure ViewPointer(AX, AY, AButtonMask: Integer);
-    procedure ViewKey(AKeysym: Cardinal; ADown: Boolean);
+    function ViewKey(AKeysym: Cardinal; ADown: Boolean): Boolean;
     procedure ViewEscapeCapture(Sender: TObject);
+    procedure AppDeactivated(Sender: TObject);
 
     procedure TransportState(ASender: TObject; AState: TRemoteSessionState);
     procedure TransportClipboard(ASender: TObject; const AText: string);
@@ -175,6 +176,7 @@ begin
   FView.OnPointerEvent := @ViewPointer;
   FView.OnKeyEvent := @ViewKey;
   FView.OnEscapeCapture := @ViewEscapeCapture;
+  Application.AddOnDeactivateHandler(@AppDeactivated);
 
   FTransport := TVncTransport.Create(AConfig, APassword);
   FTransport.OnStateChanged := @TransportState;
@@ -209,6 +211,7 @@ destructor TVncSessionTab.Destroy;
 var
   cb: TNotifyEvent;
 begin
+  Application.RemoveOnDeactivateHandler(@AppDeactivated);
   // Timers coupes avant le transport: un tick lirait une surface liberee.
   if FPaintTimer <> nil then FPaintTimer.Enabled := False;
   if FClipTimer <> nil then FClipTimer.Enabled := False;
@@ -357,10 +360,9 @@ begin
     FTransport.SendPointer(AX, AY, AButtonMask);
 end;
 
-procedure TVncSessionTab.ViewKey(AKeysym: Cardinal; ADown: Boolean);
+function TVncSessionTab.ViewKey(AKeysym: Cardinal; ADown: Boolean): Boolean;
 begin
-  if FTransport <> nil then
-    FTransport.SendKey(AKeysym, ADown);
+  Result := (FTransport <> nil) and FTransport.SendKey(AKeysym, ADown);
 end;
 
 procedure TVncSessionTab.ViewEscapeCapture(Sender: TObject);
@@ -368,6 +370,13 @@ begin
   if (Parent <> nil) and (Parent is TWinControl) then
     if TWinControl(Parent).CanFocus then
       TWinControl(Parent).SetFocus;
+end;
+
+// Alt+Tab ne passe pas par DoExit: sans ca, Alt reste enfonce la-bas.
+procedure TVncSessionTab.AppDeactivated(Sender: TObject);
+begin
+  if FView <> nil then
+    FView.ReleaseAll;
 end;
 
 procedure TVncSessionTab.TransportState(ASender: TObject;
