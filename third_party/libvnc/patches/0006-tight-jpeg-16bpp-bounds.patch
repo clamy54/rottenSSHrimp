@@ -1,0 +1,30 @@
+commit 8783602c7de40a8f9b2bdaf9847dc7bfe987b481
+Author: safana s
+Date:   2026-12-14T12:31:49Z
+
+    libvncclient/tight: bound 16-bpp JPEG rect to decode buffer size
+
+    [rfbClientLogEx, absent de la 0.9.15, remplace par rfbClientLog]
+
+diff --git a/src/libvncclient/tight.c b/src/libvncclient/tight.c
+index 7548f1531..53fb01c74 100644
+--- a/src/libvncclient/tight.c
++++ b/src/libvncclient/tight.c
+@@ -648,6 +648,17 @@ DecompressJpegRectBPP(rfbClient* client, int x, int y, int w, int h)
+   pixelSize = 3;
+   pitch = w * pixelSize;
+   dst = (uint8_t *)client->buffer;
++  /* The 16-bpp path decodes into the fixed-size client->buffer as 3-byte
++     RGB before converting below.  w and h are bounded only by the
++     server-declared desktop size, so a rectangle larger than the buffer
++     makes tjDecompress and the conversion loop write past its end.  A
++     conforming server keeps a Tight rect at or below TIGHT_MAX_RECT_SIZE
++     pixels, which fits; reject anything larger. */
++  if ((uint64_t)pitch * h > RFB_BUFFER_SIZE) {
++    rfbClientLog("Tight JPEG rect too large for decode buffer: %dx%d\n", w, h);
++    free(compressedData);
++    return FALSE;
++  }
+ #else
+   if (client->format.bigEndian) flags |= TJ_ALPHAFIRST;
+   if (client->format.redShift == 16 && client->format.blueShift == 0)

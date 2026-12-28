@@ -117,10 +117,10 @@ libgcrypt, Cyrus SASL), which removes those from the dependency set entirely
 and shrinks the attack surface. VNC sessions use plain RFB authentication.
 
 **Modifications made to libvncclient (GPL-3.0 section 5a).** The library is
-modified: **three** security patches are applied to the pinned 0.9.15 source
-before building. Two come verbatim from the LibVNCServer master branch (fixes
-merged after the 0.9.15 release, no fixed release exists); the third is authored
-locally (no public upstream fix at the time of writing):
+modified: **nine** security patches are applied to the pinned 0.9.15 source
+before building. Eight are backported from the LibVNCServer master branch (fixes
+merged after the 0.9.15 release, no fixed release exists); `0003` is authored
+locally:
 
 - `0001-CVE-2026-44988-tight-gradient-overflow.patch`: `tight.c`, bounds the
   Tight *Gradient* filter to 2048 px (upstream commit `5b27054`);
@@ -129,9 +129,21 @@ locally (no public upstream fix at the time of writing):
   `009008e`);
 - `0003-tight-decode-rows-oob-write.patch`: `tight.c`, **locally authored**,
   bounds the number of decompressed Tight scanlines to the announced rectangle
-  height before writing them into the framebuffer.
+  height before writing them into the framebuffer;
+- `0004-zrle-raw-subtile-bounds.patch`: `zrle.c`, bounds raw ZRLE subtiles
+  (upstream commit `ce30cef`);
+- `0005-extclipboard-inflate-check.patch`: `rfbclient.c`, checks the extended
+  clipboard size field (upstream commit `eb17538`, client half only);
+- `0006-tight-jpeg-16bpp-bounds.patch`: `tight.c`, bounds 16-bpp JPEG
+  rectangles (upstream commit `8783602`, log call adapted to 0.9.15);
+- `0007-ultrazip-size-overflow.patch`: `ultra.c`, fixes an integer overflow in
+  the UltraZip output size (upstream commit `f4c8796`);
+- `0008-zrle-palette-size.patch`: `zrle.c`, rejects undefined palette sizes
+  (upstream commit `4d7ec8c`);
+- `0009-trle-run-cursor-reset.patch`: `trle.c`, fixes a heap overflow in the
+  TRLE run-length decoder (upstream commit `583c971`).
 
-All three address pre-authentication heap out-of-bounds accesses reachable from
+All nine address memory-safety flaws reachable from
 a malicious or MITM VNC server; the system 0.9.15 packages ship them unfixed.
 The CVE identifiers in the patch names are best-effort and not independently
 verified (see `third_party/libvnc/README.md`); trust the per-patch code
@@ -260,7 +272,7 @@ and must be distributed (or offered) with any binary release:
 |---|---|
 | `scripts/gen-icons.lpr` | Generates every embedded icon resource from the sources below. Without it the resources cannot be regenerated. |
 | `scripts/gen-vnc-offsets.c` | Generates the verified `rfbClient` struct offsets used by the libvncclient binding. Without it those offsets cannot be re-derived for another libvncclient build, and the binding cannot be safely modified. |
-| `scripts/build-libvnc.sh`, `third_party/libvnc/patches/`, `third_party/libvnc/SHA256SUMS` | Corresponding source of the **embedded, modified** `libvncclient`: the pinned tarball hash, our two security patches, and the exact build recipe. See "libvncclient and the GPL-3 question" above. |
+| `scripts/build-libvnc.sh`, `third_party/libvnc/patches/`, `third_party/libvnc/SHA256SUMS` | Corresponding source of the **embedded, modified** `libvncclient`: the pinned tarball hash, our nine security patches, and the exact build recipe. See "libvncclient and the GPL-3 question" above. |
 | `icons/folders`, `icons/hosts`, `icons/extended-set` | Monochrome icon sources (Tabler) consumed by that script. 126 files, of which 85 are the extended set. |
 | `icons/transfer` | Monochrome icon sources (Tabler) for the file transfer tab, consumed by that script. 24 files. |
 | `icons/folders-dark`, `icons/folders-light`, `icons/hosts-dark`, `icons/hosts-light` | Colour icon sources (Papirus) consumed by that script. |

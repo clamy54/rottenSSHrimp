@@ -274,8 +274,8 @@ de `vncclient` qui se casserait.
 
 ### VNC : vncclient.dll (+ jpeg62.dll + libz.dll)
 
-libvncclient 0.9.15 **vendorisée + patchée** (comme sous Unix : 3 patchs CVE
-Tight/UltraZip, config figée zlib+JPEG, tout le reste OFF). Le binding charge
+libvncclient 0.9.15 **vendorisée + patchée** (comme sous Unix : 9 patchs de
+sécurité Tight/UltraZip/ZRLE/TRLE/presse-papiers, config figée zlib+JPEG, tout le reste OFF). Le binding charge
 `vncclient.dll` depuis exeDir.
 
 - Source épinglée : `third_party/libvnc/SHA256SUMS`
@@ -292,8 +292,12 @@ Tight/UltraZip, config figée zlib+JPEG, tout le reste OFF). Le binding charge
   précédent, et les 45 offsets de `scripts/gen-vnc-offsets.c` identiques à la
   table Windows de `uLibVncApi`. Les en-têtes zlib et jpeg sont passés depuis
   des dossiers séparés : celui de vcpkg-jpeg contient encore la `zlib.h` 1.3.2.
+- Reconstruite le 2026-12-28 avec six correctifs amont de plus (patchs 0004 à
+  0009, dont le débordement de tas TRLE GHSA-rf6f-xrv2-9p7h), aucune version
+  amont ne les contenant encore. Même recette : `rfbconfig.h` et les offsets
+  sont identiques au build précédent.
 - SHA-256 des DLL versionnées (même régime que libssh2 ci-dessus) :
-  - `vncclient.dll` : `242c6b7d0741e59478ac36b48ca45efeeb97b8681c594ea63245c785a1a7a580`
+  - `vncclient.dll` : `7dbf17b752b4c7ef7f6f982f0645db6dcca6ee09bc00861224364595ec7c41e1`
   - `jpeg62.dll` : `4a0b915d9d29be3b6c9f812f3b0c47e7347007292bf6f3b292841af2b9805e29`
 - **Offsets `rfbClient` régénérés pour Windows** (LLP64 : `SOCKET sock` = 8 o
   vs int=4, padding différent) → bloc conditionnel `{$IFDEF WINDOWS}` dans

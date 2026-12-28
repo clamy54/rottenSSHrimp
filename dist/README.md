@@ -14,7 +14,7 @@ Two things every package must carry, whatever the platform:
   nothing loads.
 - **The licenses, and for one of them the source.** Every package ships
   `LICENSE` and `LICENSES/`. It also ships the *corresponding source* of
-  `libvncclient`: the pinned tarball itself, its hash, the three security
+  `libvncclient`: the pinned tarball itself, its hash, the nine security
   patches and the build recipe. That library is GPL-2.0-or-later and we modify
   it, so shipping the binary without the source is not an oversight, it is a
   license violation All three

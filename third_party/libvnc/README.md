@@ -4,11 +4,8 @@ RottenSSHrimp does **not** load a system `libvncclient`. It builds its own from
 pinned, patched source. Two reasons:
 
 1. **Security.** The 0.9.15 release, still the latest, carries
-   pre-authentication heap out-of-bounds accesses in the Tight/UltraZip
-   decoders, reachable from any malicious or man-in-the-middle VNC server.
-   There is no fixed upstream release. There are commits on `master`, and for
-   one flaw (the Tight decompressed-rows write described below) there is no
-   public fix at all.
+   heap out-of-bounds accesses in the Tight, UltraZip, ZRLE and TRLE decoders, reachable from any malicious or man-in-the-middle VNC server.
+   There is no fixed upstream release, only commits on `master`.
 
    So every VNC client built on the packaged library, on Homebrew and on every
    distribution, hands a hostile server a heap write before authentication has
@@ -30,7 +27,7 @@ pinned, patched source. Two reasons:
 ## Contents (the corresponding source, GPL-3.0 §1)
 
 - `SHA256SUMS`: pinned hash of the upstream `LibVNCServer-0.9.15.tar.gz`.
-- `patches/`: three security patches (applied in lexicographic order). What
+- `patches/`: nine security patches (applied in lexicographic order). What
   each one actually changes:
   - `0001-CVE-2026-44988-tight-gradient-overflow.patch`: **`tight.c`**, upstream
     commit `5b27054`. Bounds the Gradient filter width (`rw`) so the fixed-size
@@ -39,13 +36,29 @@ pinned, patched source. Two reasons:
     commit `009008e`. Adds bounds checks to UltraZip sub-rectangle parsing,
     against heap out-of-bounds **reads** of the decompressed buffer.
   - `0003-tight-decode-rows-oob-write.patch`: **`tight.c`**, **locally
-    authored** (no public upstream fix at time of writing). `HandleTightBPP()`
+    authored** (upstream has since fixed it on its own, commit `540332b`). `HandleTightBPP()`
     writes decompressed scanlines into `frameBuffer` at row `ry+rowsProcessed`
     with no check that the decompressed row count stays within the announced
     rectangle height `rh`. The only check is *after* the loop. A malicious
     server can inflate a stream into more than `rh` rows, driving a
     pre-auth heap out-of-bounds **write**. The patch bounds `numRows` against
     `rh - rowsProcessed` before each framebuffer write.
+  - `0004-zrle-raw-subtile-bounds.patch`: **`zrle.c`**, upstream `ce30cef`.
+    Checks that a raw ZRLE subtile is entirely present before reading it.
+  - `0005-extclipboard-inflate-check.patch`: **`rfbclient.c`**, upstream
+    `eb17538`, client half only. Rejects an extended clipboard message whose
+    size field did not fully decompress.
+  - `0006-tight-jpeg-16bpp-bounds.patch`: **`tight.c`**, upstream `8783602`,
+    with `rfbClientLogEx` (absent from 0.9.15) replaced by `rfbClientLog`.
+    Rejects a 16-bpp JPEG rectangle larger than the fixed decode buffer.
+  - `0007-ultrazip-size-overflow.patch`: **`ultra.c`**, upstream `f4c8796`.
+    Computes the UltraZip output size in 64 bits; the 32-bit overflow left a
+    NULL buffer for the decompressor to write to.
+  - `0008-zrle-palette-size.patch`: **`zrle.c`**, upstream `4d7ec8c`. Rejects
+    ZRLE palette sizes 17 to 127, which the protocol does not define.
+  - `0009-trle-run-cursor-reset.patch`: **`trle.c`**, upstream `583c971`
+    (GHSA-rf6f-xrv2-9p7h). Resets the scratch cursor on each run. Without it
+    the existing guard bounds nothing past the first run: heap overflow.
 
 The build recipe is `../../scripts/build-libvnc.sh` (macOS and Linux; needs
 `cmake` plus the zlib and JPEG development headers). `out/.build-stamp` records

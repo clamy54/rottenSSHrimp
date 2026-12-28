@@ -105,7 +105,7 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "..\..\LICENSES\*"; DestDir: "{app}\LICENSES"
 
 ; Source correspondante GPL de vncclient.dll (libvncclient est GPL-2.0-or-later,
-; et nous la modifions: trois patchs de securite). La GPL exige que la source
+; et nous la modifions: neuf patchs de securite). La GPL exige que la source
 ; correspondante accompagne le binaire -- le tarball epingle lui-meme, pas une
 ; simple empreinte, qui ne reconstruit rien si l'amont disparait.
 ; Excludes: les artefacts de build locaux (non versionnes) n'ont rien a faire
