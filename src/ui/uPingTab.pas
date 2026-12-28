@@ -28,6 +28,7 @@ type
     FConnUuid: string;
     FDisplayName: string;
     FHost: string;
+    FViaJump: Boolean;
     FAddr: string;
     FFallback: Boolean;
     FResolveErr: string;
@@ -64,9 +65,10 @@ type
     function StatsText: string;
   public
     constructor CreateTab(APages: TPageControl; const AConnUuid, ADisplayName,
-      AHost: string);
+      AHost: string; AViaJump: Boolean);
     destructor Destroy; override;
     procedure Start;
+    function Targets(const AHost: string; AViaJump: Boolean): Boolean;
     function TabState: TRemoteSessionState; override;
     function TabIsDeadLog: Boolean; override;
     function TabBarCaption: string; override;
@@ -110,7 +112,7 @@ begin
 end;
 
 constructor TPingTab.CreateTab(APages: TPageControl; const AConnUuid,
-  ADisplayName, AHost: string);
+  ADisplayName, AHost: string; AViaJump: Boolean);
 var
   row: TPanel;
 
@@ -144,6 +146,7 @@ begin
   FConnUuid := AConnUuid;
   FDisplayName := ADisplayName;
   FHost := AHost;
+  FViaJump := AViaJump;
   FStartedAt := Now;
   SetLength(FGraph, GRAPH_POINTS);
   ResetCounters;
@@ -167,6 +170,7 @@ begin
   FStateLbl.BorderSpacing.Top := 6;
   FStateLbl.Font.Size := 13;
   FStateLbl.Font.Style := [fsBold];
+  FStateLbl.WordWrap := True;
   FStateLbl.Caption := 'Resolving…';
 
   FSinceLbl := TLabel.Create(Self);
@@ -238,10 +242,16 @@ end;
 procedure TPingTab.Start;
 begin
   if FPinger <> nil then Exit;
-  FPinger := TPinger.Create(FHost, PING_INTERVAL_MS, PING_TIMEOUT_MS);
+  FPinger := TPinger.Create(FHost, PING_INTERVAL_MS, PING_TIMEOUT_MS,
+    FViaJump);
   FPinger.OnSample := @PingerSample;
   FPinger.OnResolved := @PingerResolved;
   FPinger.Start;
+end;
+
+function TPingTab.Targets(const AHost: string; AViaJump: Boolean): Boolean;
+begin
+  Result := (AHost = FHost) and (AViaJump = FViaJump);
 end;
 
 procedure TPingTab.ResetCounters;
@@ -385,7 +395,7 @@ begin
   if FResolveErr <> '' then
   begin
     FStateLbl.Font.Color := clTabDead;
-    FStateLbl.Caption := 'Cannot resolve: ' + FResolveErr;
+    FStateLbl.Caption := FResolveErr;
     FSinceLbl.Caption := ' ';
     Exit;
   end;
@@ -427,7 +437,7 @@ end;
 
 procedure TPingTab.UpdateCaption;
 begin
-  if FHasSample and (not FReplying) then
+  if (FResolveErr <> '') or (FHasSample and (not FReplying)) then
     Caption := '✕ ' + FDisplayName + ' — Ping'
   else
     Caption := '● ' + FDisplayName + ' — Ping';

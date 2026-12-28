@@ -34,6 +34,8 @@ type
   TPinger = class(TThread)
   private
     FHost: string;
+    FPublicOnly: Boolean;
+    FTarget: string;    // ce que recoit le ping systeme
     FIntervalMs: LongInt;
     FTimeoutMs: LongInt;
     FPaused: LongInt;
@@ -63,7 +65,9 @@ type
   protected
     procedure Execute; override;
   public
-    constructor Create(const AHost: string; AIntervalMs, ATimeoutMs: Integer);
+    // APublicOnly: refuse les adresses privees (hote derriere un bastion)
+    constructor Create(const AHost: string; AIntervalMs, ATimeoutMs: Integer;
+      APublicOnly: Boolean = False);
     destructor Destroy; override;
     procedure Stop;
     property Host: string read FHost;
@@ -82,6 +86,10 @@ const
 
 // Monotone, en ms.
 function HiResMs: Double;
+
+// Routable sur Internet ? Octets en ordre reseau, 4 ou 16.
+function IsPublicIp4(P: PByte): Boolean;
+function IsPublicIp6(P: PByte): Boolean;
 
 implementation
 
@@ -148,8 +156,46 @@ begin
     Result := NetAddrToStr(psockaddr_in(@ABuf.Data)^.sin_addr);
 end;
 
+function IsPublicIp4(P: PByte): Boolean;
+begin
+  case P[0] of
+    0, 10, 127: Result := False;
+    100: Result := (P[1] and $C0) <> 64;      // CGNAT
+    169: Result := P[1] <> 254;
+    172: Result := (P[1] and $F0) <> 16;
+    192: Result := (P[1] <> 168) and
+      not ((P[1] = 0) and (P[2] in [0, 2]));
+    198: Result := (P[1] and $FE <> 18) and
+      not ((P[1] = 51) and (P[2] = 100));      // bancs d'essai, documentation
+    203: Result := not ((P[1] = 0) and (P[2] = 113));
+  else
+    Result := P[0] < 224;
+  end;
+end;
+
+function IsPublicIp6(P: PByte): Boolean;
+const
+  NAT64: array[0..11] of Byte = (0, $64, $FF, $9B, 0, 0, 0, 0, 0, 0, 0, 0);
+begin
+  if CompareMem(P, @NAT64, 12) then
+    Result := IsPublicIp4(P + 12)
+  else
+    // 2000::/3 moins la documentation. IPv4 mappee refusee: Linux n'en veut pas.
+    Result := ((P[0] and $E0) = $20) and
+      not ((P[0] = $20) and (P[1] = 1) and (P[2] = $0D) and (P[3] = $B8));
+end;
+
+function IsPublicAddr(AInfo: Paddrinfo): Boolean;
+begin
+  if AInfo^.ai_family = AF_INET6 then
+    Result := IsPublicIp6(@psockaddr_in6(AInfo^.ai_addr)^.sin6_addr)
+  else
+    Result := IsPublicIp4(@psockaddr_in(AInfo^.ai_addr)^.sin_addr);
+end;
+
 // IPv4 d'abord, comme ping.
-function PickAddress(AList: Paddrinfo; out ABuf: TSockAddrBuf): Boolean;
+function PickAddress(AList: Paddrinfo; APublicOnly: Boolean;
+  out ABuf: TSockAddrBuf): Boolean;
 var
   ai, best: Paddrinfo;
 begin
@@ -159,7 +205,8 @@ begin
   while ai <> nil do
   begin
     if (ai^.ai_addr <> nil) and
-       ((ai^.ai_family = AF_INET) or (ai^.ai_family = AF_INET6)) then
+       ((ai^.ai_family = AF_INET) or (ai^.ai_family = AF_INET6)) and
+       ((not APublicOnly) or IsPublicAddr(ai)) then
     begin
       if (best = nil) or ((best^.ai_family = AF_INET6) and
         (ai^.ai_family = AF_INET)) then
@@ -176,11 +223,14 @@ begin
   Result := True;
 end;
 
-constructor TPinger.Create(const AHost: string; AIntervalMs, ATimeoutMs: Integer);
+constructor TPinger.Create(const AHost: string; AIntervalMs, ATimeoutMs: Integer;
+  APublicOnly: Boolean);
 begin
   inherited Create(True);
   FreeOnTerminate := False;
   FHost := AHost;
+  FTarget := AHost;
+  FPublicOnly := APublicOnly;
   FLock := SyncObjs.TCriticalSection.Create;
   SetIntervalMs(AIntervalMs);
   SetTimeoutMs(ATimeoutMs);
@@ -776,7 +826,7 @@ begin
         {$ENDIF}
         proc.Parameters.Add('-i');
         proc.Parameters.Add(FormatFloat('0.0', curInterval / 1000, fmt));
-        proc.Parameters.Add(FHost);
+        proc.Parameters.Add(FTarget);
         proc.Options := [poUsePipes, poStderrToOutPut, poNoConsole];
         try
           proc.Execute;
@@ -883,19 +933,26 @@ begin
   if not ResolveCancellable(AnsiString(FHost), '0', @Aborted, res, err) then
   begin
     if Terminated then Exit;
-    if err = '' then err := 'cannot resolve host';
-    EmitResolved('', err, False);
+    if err = '' then err := 'unknown host';
+    EmitResolved('', 'Cannot resolve: ' + err, False);
     Exit;
   end;
   try
-    if not PickAddress(res, buf) then
+    if not PickAddress(res, FPublicOnly, buf) then
     begin
-      EmitResolved('', 'no usable address', False);
+      // La meme adresse privee existe peut-etre ici: on pinguerait l'imprimante.
+      if FPublicOnly and PickAddress(res, False, buf) then
+        EmitResolved('', AddrToString(buf) + ' is not a public address, ' +
+          'and this host is behind a jump host: it cannot be pinged from this machine.', False)
+      else
+        EmitResolved('', 'Cannot resolve: no usable address', False);
       Exit;
     end;
   finally
     freeaddrinfo(res);
   end;
+  // Le ping systeme resoudrait de son cote, et pas forcement pareil.
+  if FPublicOnly then FTarget := AddrToString(buf);
   EmitResolved(AddrToString(buf), '', False);
   if Terminated then Exit;
   if RunNative(buf.Ipv6, @buf) then Exit;

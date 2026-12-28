@@ -64,7 +64,9 @@ where you were going to claim they all were.
 No admin rights needed. It says *no reply*, never *down*, because half the
 healthy machines on earth have been quietly ignoring ping since a security
 review in 2018, and it would be rude to accuse them. Mostly you will use it
-for the ninety seconds after a reboot you started yourself.
+for the ninety seconds after a reboot you started yourself. Machines behind a
+jump host are pinged directly if their address is public. Private ones are
+not: the 10.0.0.5 that answers from your desk is probably a printer.
 
 **Clipboard.** Copy and paste work in and out of remote desktops, files
 included, both ways. Anything coming back from a server is

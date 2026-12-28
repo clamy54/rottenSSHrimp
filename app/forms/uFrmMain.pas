@@ -3773,39 +3773,22 @@ begin
   UpdateSessionUi;
 end;
 
-// Derriere un bastion, pas de ping possible: on le dit au lieu d'inventer des pertes.
+// Derriere un bastion, seule une adresse publique se pingue d'ici.
 procedure TfrmMain.PingHostClick(Sender: TObject);
 var
   ref: TNodeRef;
   n: TRshNode;
   i, count: Integer;
   tab: TPingTab;
-  host, dispName: string;
+  uuid, host, dispName: string;
+  viaJump: Boolean;
 begin
   ref := SelectedRef;
   if (ref = nil) or (ref.Uuid = '') or (ref.Kind <> nkConnection) then Exit;
   if (FModel = nil) or (FPages = nil) then Exit;
-  count := 0;
-  for i := 0 to FPages.PageCount - 1 do
-    if FPages.Pages[i] is TPingTab then
-    begin
-      if TPingTab(FPages.Pages[i]).PingConnUuid = ref.Uuid then
-      begin
-        FPages.ActivePage := FPages.Pages[i];
-        UpdateSessionUi;
-        Exit;
-      end;
-      Inc(count);
-    end;
-  if count >= PING_MAX_TABS then
-  begin
-    RtMessageDlg('Ping Host', Format('At most %d ping tabs can run at the ' +
-      'same time. Close one first.', [PING_MAX_TABS]), mtInformation,
-      [mbOK], 0);
-    Exit;
-  end;
+  uuid := ref.Uuid;
   try
-    n := FModel.GetNode(ref.Uuid);
+    n := FModel.GetNode(uuid);
   except
     on E: EModelError do
     begin
@@ -3820,14 +3803,34 @@ begin
     n.Free;
   end;
   if host = '' then Exit;
-  if FModel.ResolveJumpVia(ref.Uuid) <> '' then
+  viaJump := FModel.ResolveJumpVia(uuid) <> '';
+  count := 0;
+  for i := FPages.PageCount - 1 downto 0 do
+    if FPages.Pages[i] is TPingTab then
+    begin
+      tab := TPingTab(FPages.Pages[i]);
+      if tab.PingConnUuid = uuid then
+      begin
+        // Hote ou bastion modifie depuis: l'onglet surveille un fantome.
+        if not tab.Targets(host, viaJump) then
+        begin
+          tab.Free;
+          Continue;
+        end;
+        FPages.ActivePage := FPages.Pages[i];
+        UpdateSessionUi;
+        Exit;
+      end;
+      Inc(count);
+    end;
+  if count >= PING_MAX_TABS then
   begin
-    RtMessageDlg('Ping Host', Format('%s is reached through a jump host: it ' +
-      'cannot be pinged from this machine.', [dispName]), mtInformation,
+    RtMessageDlg('Ping Host', Format('At most %d ping tabs can run at the ' +
+      'same time. Close one first.', [PING_MAX_TABS]), mtInformation,
       [mbOK], 0);
     Exit;
   end;
-  tab := TPingTab.CreateTab(FPages, ref.Uuid, dispName, host);
+  tab := TPingTab.CreateTab(FPages, uuid, dispName, host, viaJump);
   tab.OnDestroyed := @SessionTabGone;
   tab.OnStatusChanged := @SessionStatusChanged;
   FPages.ActivePage := tab;
